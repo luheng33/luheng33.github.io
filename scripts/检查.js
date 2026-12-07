@@ -101,6 +101,10 @@ try { PROFILE = load("content/profile.js", "PROFILE"); } catch (e) { fail(`[数�
 try { PRODUCTS = load("content/products.js", "PRODUCTS"); } catch (e) { fail(`[数据] content/products.js 无法解析：${e.message}`); }
 try { PUBLICATIONS = load("content/publications.js", "PUBLICATIONS"); } catch (e) { fail(`[数据] content/publications.js 无法解析：${e.message}`); }
 try { load("content/site.js", "SITE"); } catch (e) { fail(`[数据] content/site.js 无法解析：${e.message}`); }
+let GATE;   // 问答门的设置（content/gate.js，由 scripts/设置问答门.js 生成）；没有这个文件就是没用问答门
+if (fs.existsSync(path.join(root, "content/gate.js"))) {
+  try { GATE = load("content/gate.js", "GATE"); } catch (e) { fail(`[问答门] content/gate.js 无法解析：${e.message}`); }
+}
 
 if (THINKING) {
   const tagIds = new Set((THINKING.tags || []).map((t) => t.id));
@@ -129,6 +133,20 @@ if (PUBLICATIONS) for (const p of PUBLICATIONS.items || []) {
 }
 if (PROFILE && PROFILE.photo && !fs.existsSync(path.join(root, PROFILE.photo))) fail(`[数据] profile.js 的 photo 指向不存在的文件：${PROFILE.photo}`);
 
+// 问答门的设置要完整：缺了或损坏，页面端会"宁可敞开"（不设门），所以必须在发布前报出来
+if (GATE) {
+  if (typeof GATE.enabled !== "boolean") fail("[问答门] enabled 应该是 true 或 false");
+  else if (GATE.enabled) {
+    if (!/^[A-Za-z0-9_-]{16,}$/.test(GATE.salt || "")) fail("[问答门] salt 缺失或格式不对（重新运行 node scripts/设置问答门.js 答案…）");
+    if (!Array.isArray(GATE.hashes) || !GATE.hashes.length || !GATE.hashes.every((h) => /^[A-Za-z0-9_-]{43}$/.test(h))) fail("[问答门] hashes 缺失或格式不对（应是至少 1 个 43 位的 base64url）");
+    if (!(GATE.iterations >= 100000)) fail("[问答门] iterations 太小（至少 10 万次，否则哈希形同虚设）");
+    if (!GATE.version) fail("[问答门] 缺少 version");
+    if (!GATE.question || !GATE.question.zh || !GATE.question.en) fail("[问答门] 问题要同时有中文和英文");
+    if (!(GATE.days > 0)) fail("[问答门] days 应该是正数");
+    warnings.push("[问答门] 已开启。提醒：这只是门牌不是锁——主页内容和 content/*.js、文章 .md 都是公开文件，人人读得到");
+  } else warnings.push("[问答门] 当前是关闭状态（node scripts/设置问答门.js --on 可打开）");
+}
+
 // ---- C. 结构完整性 ------------------------------------------------------------
 for (const f of all.filter((p) => p.endsWith(".html"))) {
   const html = fs.readFileSync(f, "utf8");
@@ -139,6 +157,14 @@ for (const f of all.filter((p) => p.endsWith(".html"))) {
     if (!fs.existsSync(target)) fail(`[结构] ${rel(f)} 引用了不存在的文件：${ref}`);
   }
   if (/<script[^>]+src="https?:/i.test(html)) fail(`[结构] ${rel(f)} 引用了外部脚本；本站不依赖外部 CDN（访问者在国内，外部脚本可能加载失败）`);
+  // 用了问答门，就要求每个页面都接上：放在 <head> 里（先于页面内容执行），且设置在脚本之前。漏一个页面，那个页面就是敞开的。
+  // 即使现在是关着的也要求接上，这样以后 --on 才对所有页面生效。
+  if (GATE) {
+    const head = html.slice(0, html.indexOf("</head>") < 0 ? 0 : html.indexOf("</head>"));
+    const iConf = head.search(/<script[^>]+src="[^"]*content\/gate\.js"/), iCode = head.search(/<script[^>]+src="[^"]*assets\/js\/gate\.js"/);
+    if (iConf < 0 || iCode < 0) fail(`[问答门] ${rel(f)} 的 <head> 里没有接上问答门（需要 content/gate.js 和 assets/js/gate.js 两个脚本）`);
+    else if (iConf > iCode) fail(`[问答门] ${rel(f)} 里 content/gate.js 必须在 assets/js/gate.js 之前`);
+  }
 }
 if (fs.existsSync(path.join(root, "私人笔记"))) {
   const ig = fs.existsSync(path.join(root, ".gitignore")) ? fs.readFileSync(path.join(root, ".gitignore"), "utf8") : "";

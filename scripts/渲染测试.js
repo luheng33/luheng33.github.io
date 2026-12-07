@@ -60,6 +60,7 @@ async function run(port) {
     ws.onmessage = (m) => { const d = JSON.parse(m.data); if (d.id && pend.has(d.id)) { pend.get(d.id)(d); pend.delete(d.id); } else events.push(d); };
     const send = (method, params = {}) => new Promise((res) => { const i = ++id; pend.set(i, res); ws.send(JSON.stringify({ id: i, method, params })); });
     await send("Runtime.enable"); await send("Page.enable"); await send("Log.enable");
+    const evalJs = async (expr) => (await send("Runtime.evaluate", { expression: expr, returnByValue: true, awaitPromise: true })).result.result.value;
 
     async function inspect(p, width, lang) {
       if (lang) p += (p.includes("?") ? "&" : "?") + "lang=" + lang;
@@ -74,6 +75,11 @@ async function run(port) {
         .map((e) => e.method === "Runtime.exceptionThrown" ? e.params.exceptionDetails.text : e.params.entry.text + " " + (e.params.entry.url || ""));
       return info;
     }
+
+    // 每个页面都有「问答门」，而这个临时浏览器是全新的、没回答过。先放一条"已通过"的记录，
+    // 下面的内容检查才看得到页面；门本身的行为在最后单独测（"== 问答门 =="）。
+    await inspect("/index.html", 1200, "zh");
+    await evalJs(`localStorage.setItem("gate-ok", JSON.stringify({ t: Date.now(), v: GATE.version }))`);
 
     const pages = [
       ["/index.html", "首页"], ["/pages/products.html", "产品页"], ["/pages/publications.html", "论文页"],
@@ -136,6 +142,106 @@ async function run(port) {
     const fb = await send("Runtime.evaluate", { awaitPromise: true, returnByValue: true, expression: `(async () => { const d = document.createElement("div"); await Core.renderMarkdownFile("content/posts/no-such.en.md", d, "content/posts/hoi.md"); return JSON.stringify({ notice: !!d.querySelector(".notice"), zh: /HOI/.test(d.textContent) }); })()` });
     const fbi = JSON.parse(fb.result.result.value);
     check("缺英文正文时：显示中文原文，并有「暂无英文版」提示", fbi.notice && fbi.zh, JSON.stringify(fbi));
+    // ---- 问答门：进站先回答「我的姓名是什么」 ----
+    // 答案用的是主页上本来就公开的姓名写法；设置里只有哈希，这里的明文答案只用于测试。
+    console.log("\n== 问答门 ==");
+    events.length = 0;   // 清掉前面测试留下的记录（比如"缺英文正文"那项故意请求了一个不存在的文件，会留下一条 404）
+    const gateErrs = [];
+    const errsNow = () => events.filter((e) => e.method === "Runtime.exceptionThrown" || (e.method === "Log.entryAdded" && e.params.entry.level === "error" && !/favicon/.test(e.params.entry.text + (e.params.entry.url || ""))))
+      .map((e) => e.method === "Runtime.exceptionThrown" ? e.params.exceptionDetails.text + " " + ((e.params.exceptionDetails.exception || {}).description || "") + " @" + (e.params.exceptionDetails.url || "") : e.params.entry.text + " " + (e.params.entry.url || ""));
+    const navWait = async (p, width = 1200) => {
+      gateErrs.push(...errsNow());
+      events.length = 0;
+      await send("Emulation.setDeviceMetricsOverride", { width, height: 1400, deviceScaleFactor: 1, mobile: width < 500 });
+      await send("Page.navigate", { url: base + p });
+      for (let i = 0; i < 60; i++) { await sleep(150); if (events.some((e) => e.method === "Page.loadEventFired")) break; }
+      await sleep(400);
+    };
+    const waitFor = async (expr, ms = 4000) => { const t0 = Date.now(); while (Date.now() - t0 < ms) { if (await evalJs(expr)) return true; await sleep(100); } return false; };
+    const reset = () => evalJs(`localStorage.removeItem("gate-ok"); sessionStorage.removeItem("gate-ok"); true`);
+    const answer = (a) => evalJs(`(() => { const i = document.querySelector("#gate input"); i.value = ${JSON.stringify(a)}; document.querySelector("#gate form").requestSubmit(); return true; })()`);
+    const probe = `(() => ({ gate: !!document.getElementById("gate"), cls: document.documentElement.classList.contains("gate-locked"), title: document.title, text: document.body.innerText,
+      overflow: document.documentElement.scrollWidth > innerWidth + 1, q: (document.querySelector("#gate label") || {}).textContent || "", err: (document.querySelector("#gate .gate-err") || {}).textContent || "",
+      inputVisible: (() => { const i = document.querySelector("#gate input"); if (!i) return false; const r = i.getBoundingClientRect(); return r.width > 0 && r.left >= 0 && r.right <= innerWidth; })() }))()`;
+
+    await navWait("/index.html?lang=zh");
+    await reset();
+    const gatePages = [["/index.html", "首页"], ["/pages/publications.html", "论文页"], ["/pages/thinking.html", "思考页"], ["/pages/products.html", "产品页"], ["/pages/post.html?id=generative-ai-cocoon", "文章页"]];
+    for (const [p, label] of gatePages) {
+      await navWait(p + (p.includes("?") ? "&" : "?") + "lang=zh");
+      const s = await evalJs(probe);
+      const rest = s.text.replace("我的姓名是什么？", "");
+      check(`${label}：没通过时只看得到问答门，页面内容一个字都不露`, s.gate && s.cls && s.text.includes("我的姓名是什么？") && !/鲁一恒|研究兴趣|论文|思考|产品|关于/.test(rest), JSON.stringify(s.text.slice(0, 80)));
+      check(`${label}：标签页标题是中性的，不带姓名`, s.title === "访问验证", s.title);
+    }
+
+    await navWait("/index.html?lang=zh");
+    let s = await evalJs(probe);
+    check("问答门：显示中文问题，输入框完整在屏幕内", s.q === "我的姓名是什么？" && s.inputVisible, JSON.stringify([s.q, s.inputVisible]));
+    check("问答门：有切换到英文的链接（带 lang=en）", await evalJs(`/lang=en/.test(document.getElementById("gate-lang").getAttribute("href"))`));
+    await answer("   ");
+    await sleep(300);
+    s = await evalJs(probe);
+    check("空答案：提示先写下答案，门不开", s.gate && /请先写下答案/.test(s.err), s.err);
+    await answer("张三");
+    check("答错：提示「答案不对」，门不开，页面仍是藏着的", await waitFor(`/答案不对/.test(document.querySelector("#gate .gate-err").textContent)`) && (s = await evalJs(probe)).gate && s.cls, JSON.stringify(s));
+    check("答错后按钮暂时不可点（防止连着试）", (await evalJs(`document.querySelector("#gate button").disabled`)) === true);
+    await sleep(900);   // 等冷却结束
+    await answer("鲁一恒");
+    check("答对（鲁一恒）：门消失，页面内容出现", (await waitFor(`!document.getElementById("gate")`)) && (await evalJs(`!document.documentElement.classList.contains("gate-locked") && document.body.innerText.includes("研究兴趣")`)));
+    check("通过后标签页标题还原成站点标题", await evalJs(`/鲁一恒/.test(document.title)`), await evalJs(`document.title`));
+    check("通过后：浏览器里记下了「已通过」", await evalJs(`!!localStorage.getItem("gate-ok")`));
+    await navWait("/index.html?lang=zh");
+    check("刷新后不再问", await evalJs(`!document.getElementById("gate") && document.body.innerText.includes("研究兴趣")`));
+    await navWait("/pages/publications.html?lang=zh");
+    check("换到别的页面也不再问", await evalJs(`!document.getElementById("gate") && document.querySelectorAll(".pub").length === 2`));
+
+    // 答案的写法：大小写、空格、连字符都不影响；设置里放了三种写法（鲁一恒 / Yiheng Lu / Lu Yiheng）
+    await reset();
+    await navWait("/index.html?lang=zh");
+    await answer("  LU   yi-heng ");
+    check("答案不分大小写、不在乎空格和连字符（「  LU   yi-heng 」也算对）", await waitFor(`!document.getElementById("gate")`));
+
+    // 英文版
+    await reset();
+    await navWait("/index.html?lang=en");
+    s = await evalJs(probe);
+    check("英文版：问题是 What is my name?，标题是 Verification", s.q === "What is my name?" && s.title === "Verification", JSON.stringify([s.q, s.title]));
+    check("英文版：有切换到中文的链接", await evalJs(`/lang=zh/.test(document.getElementById("gate-lang").getAttribute("href")) && document.getElementById("gate-lang").textContent === "中文"`));
+    await answer("Yiheng Lu");
+    check("英文版：答 Yiheng Lu 通过，页面是英文", (await waitFor(`!document.getElementById("gate")`)) && (await evalJs(`document.documentElement.lang === "en" && /Publications/.test(document.body.innerText)`)));
+
+    // 通过记录的有效期与版本
+    await evalJs(`localStorage.setItem("gate-ok", JSON.stringify({ t: Date.now() - 29 * 864e5, v: GATE.version }))`);
+    await navWait("/index.html?lang=zh");
+    check("29 天前通过的记录仍有效（设置是记住 30 天）", await evalJs(`!document.getElementById("gate")`));
+    await evalJs(`localStorage.setItem("gate-ok", JSON.stringify({ t: Date.now() - 31 * 864e5, v: GATE.version }))`);
+    await navWait("/index.html?lang=zh");
+    check("31 天前通过的记录作废，重新问", await evalJs(`!!document.getElementById("gate")`));
+    await evalJs(`localStorage.setItem("gate-ok", JSON.stringify({ t: Date.now(), v: "old-version" }))`);
+    await navWait("/index.html?lang=zh");
+    check("答案或设置改过之后（版本不同），旧的通过记录作废，重新问", await evalJs(`!!document.getElementById("gate")`));
+    await evalJs(`localStorage.setItem("gate-ok", JSON.stringify({ t: Date.now() + 7 * 864e5, v: GATE.version }))`);
+    await navWait("/index.html?lang=zh");
+    check("时间在「未来」的通过记录无效（防止随手改时间）", await evalJs(`!!document.getElementById("gate")`));
+    await evalJs(`localStorage.setItem("gate-ok", "这不是 JSON")`);
+    await navWait("/index.html?lang=zh");
+    check("通过记录损坏时不报错，当作没通过，重新问", await evalJs(`!!document.getElementById("gate")`));
+
+    // 手机宽度
+    await reset();
+    await navWait("/index.html?lang=zh", 390);
+    s = await evalJs(probe);
+    check("手机宽度 390px：问答门没有横向溢出，输入框完整在屏幕内", !s.overflow && s.inputVisible, JSON.stringify([s.overflow, s.inputVisible]));
+    await navWait("/pages/post.html?id=generative-ai-cocoon&lang=en", 390);
+    s = await evalJs(probe);
+    check("手机宽度 390px（英文、文章页）：问答门没有横向溢出", s.gate && !s.overflow && s.inputVisible, JSON.stringify(s.overflow));
+    gateErrs.push(...errsNow());
+    check("问答门全程没有 JS 报错", gateErrs.length === 0, gateErrs.join(" | "));
+
+    await reset();
+    await navWait("/index.html?lang=zh");
+    await evalJs(`localStorage.setItem("gate-ok", JSON.stringify({ t: Date.now(), v: GATE.version }))`);
     await inspect("/index.html", 1200, "zh");   // 还原语言选择，不留痕迹
     ws.close();
   } finally { edge.kill(); await sleep(300); try { fs.rmSync(ud, { recursive: true, force: true }); } catch (e) { /* 临时目录清不掉不影响结果 */ } }
