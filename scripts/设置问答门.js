@@ -1,5 +1,5 @@
 // 设置「问答门」（进站先回答一个问题）：生成 content/gate.js
-//   设置答案：node scripts/设置问答门.js 鲁一恒 "Yiheng Lu" "Lu Yiheng"     （可写多个，答对任何一个就放行）
+//   设置答案：node scripts/设置问答门.js 鲁一恒 "Yiheng Lu" "Lu Yiheng" lyh   （可写多个，答对任何一个就放行）
 //   换问题：  node scripts/设置问答门.js 答案… --q-zh "中文问题" --q-en "English question"
 //   记住多久：node scripts/设置问答门.js 答案… --days 30
 //   关掉/打开：node scripts/设置问答门.js --off     /     node scripts/设置问答门.js --on

@@ -201,6 +201,16 @@ async function run(port) {
     await navWait("/index.html?lang=zh");
     await answer("  LU   yi-heng ");
     check("答案不分大小写、不在乎空格和连字符（「  LU   yi-heng 」也算对）", await waitFor(`!document.getElementById("gate")`));
+    for (const abbr of ["LYH", "lyh"]) {   // 缩写：大小写都行
+      await reset();
+      await navWait("/index.html?lang=zh");
+      await answer(abbr);
+      check(`缩写「${abbr}」也算对`, await waitFor(`!document.getElementById("gate")`));
+    }
+    await reset();
+    await navWait("/index.html?lang=zh");
+    await answer("ly");
+    check("缩写写错（「ly」）仍然不放行", await waitFor(`/答案不对/.test(document.querySelector("#gate .gate-err").textContent)`) && await evalJs(`!!document.getElementById("gate")`));
 
     // 英文版
     await reset();

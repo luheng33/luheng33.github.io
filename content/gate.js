@@ -13,11 +13,12 @@ var GATE = {
   },
   "days": 30,
   "iterations": 150000,
-  "salt": "3Edj4b-0cXObp4GjygrBbQ",
+  "salt": "CG81KEJOy0uvgA4A8wGALg",
   "hashes": [
-    "KvX-R1A0FIZD_8kHVIIAVeSIVCmsqrsI4Rgr7Zx40y4",
-    "ql8W_LNjAdfLPJBAd8YNbJp8QdCxLfnxmuouozkmdgY",
-    "LS3-8stlmY6jV24zrt6qPLX75pKlqDk36LcUfmvC-WY"
+    "qHHTgPaf8hnbg-4DOewLboU0ScZw8zYd1C1qtADE7uU",
+    "KGc8isgK8NmglJBPLt0z4SGPwTH542lTLhm2wjvRWyk",
+    "OewcQGhFJrYzSWtXfc9EAnnjjaBuqYfffQAiuTPK_Yg",
+    "bTZaoVr5A1D87NGMl2CsfInZeUqRwrhhXVKLx4vwqpg"
   ],
-  "version": "GepxKGlIZ1"
+  "version": "gO9yDQFdZK"
 };
